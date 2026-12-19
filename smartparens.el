@@ -3110,10 +3110,57 @@ On escape action use the value of CONTEXT."
   "Return t if point is inside comment, nil otherwise."
   (eq context 'comment))
 
+(defvar-local sp--in-math-p-cache nil
+  "Buffer-local cache for `sp-in-math-p'.
+When non-nil, a vector:
+[MOD-TICK POINT POINT-MIN POINT-MAX N-PARAS DETACHED CMDS FONT-LOCK CFS RESULT].")
+
 (defun sp-in-math-p (_id _action _context)
-  "Return t if point is inside code, nil otherwise."
+  "Return non-nil if point is inside math mode, nil otherwise.
+Results are cached per buffer state (including text properties via
+`buffer-modified-tick') and `texmathp' configuration.  Cache hits
+return the cached boolean without updating `texmathp-why'."
   (when (functionp 'texmathp)
-    (texmathp)))
+    (let ((tick (buffer-modified-tick))
+          (pt (point))
+          (pmin (point-min))
+          (pmax (point-max))
+          (n-paras (bound-and-true-p texmathp-search-n-paragraphs))
+          (detached (bound-and-true-p texmathp-allow-detached-args))
+          (cmds (bound-and-true-p texmathp-tex-commands1))
+          (font-lock (bound-and-true-p TeX-install-font-lock))
+          (cfs (and case-fold-search t))
+          (cache sp--in-math-p-cache))
+      (if (and cache
+               (eq (aref cache 0) tick)
+               (eq (aref cache 1) pt)
+               (eq (aref cache 2) pmin)
+               (eq (aref cache 3) pmax)
+               (eq (aref cache 4) n-paras)
+               (eq (aref cache 5) detached)
+               (eq (aref cache 6) cmds)
+               (eq (aref cache 7) font-lock)
+               (eq (aref cache 8) cfs))
+          (aref cache 9)
+        (let* ((res (texmathp))
+               ;; Re-read tick after `texmathp' in case `syntax-propertize'
+               ;; updated text properties during verbatim detection.
+               (post-tick (buffer-modified-tick)))
+          (if cache
+              (progn
+                (aset cache 0 post-tick)
+                (aset cache 1 pt)
+                (aset cache 2 pmin)
+                (aset cache 3 pmax)
+                (aset cache 4 n-paras)
+                (aset cache 5 detached)
+                (aset cache 6 cmds)
+                (aset cache 7 font-lock)
+                (aset cache 8 cfs)
+                (aset cache 9 res))
+            (setq sp--in-math-p-cache
+                  (vector post-tick pt pmin pmax n-paras detached cmds font-lock cfs res)))
+          res)))))
 
 (defun sp-point-before-eol-p (_id action _context)
   "Return t if point is followed by optional white spaces and end of

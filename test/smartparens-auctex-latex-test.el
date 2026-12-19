@@ -100,3 +100,72 @@ thesmeves and would not break unrelated pair)"
       (LaTeX-mode)
     (execute-kbd-macro "\"")
     (sp-buffer-equals "foo ``bar baz''| bam")))
+
+(ert-deftest sp-test-LaTeX-sp-in-math-p-memoized ()
+  "Test that `sp-in-math-p' caches `texmathp' per (tick, point, restriction)."
+  (let ((calls 0))
+    (cl-letf* ((orig-texmathp (symbol-function 'texmathp))
+               ((symbol-function 'texmathp)
+                (lambda ()
+                  (cl-incf calls)
+                  (funcall orig-texmathp))))
+      (sp-test-with-temp-buffer "prose |$x + y$"
+          (LaTeX-mode)
+        ;; Repeated calls at same position hit cache
+        (should-not (sp-in-math-p nil nil nil))
+        (should-not (sp-in-math-p nil nil nil))
+        (should-not (sp-in-math-p nil nil nil))
+        (should (= calls 1))
+        ;; Moving point into math invalidates cache
+        (forward-char 2)
+        (should (sp-in-math-p nil nil nil))
+        (should (sp-in-math-p nil nil nil))
+        (should (= calls 2))
+        ;; Editing text at the same point invalidates cache
+        (save-excursion
+          (goto-char (point-min))
+          (search-forward "$")
+          (delete-char -1))
+        (should-not (sp-in-math-p nil nil nil))
+        (should (= calls 3)))
+      ;; Narrowing invalidates cache
+      (setq calls 0)
+      (sp-test-with-temp-buffer "$x + |y$"
+          (LaTeX-mode)
+        (should (sp-in-math-p nil nil nil))
+        (should (= calls 1))
+        (narrow-to-region 2 (point-max))
+        (should-not (sp-in-math-p nil nil nil))
+        (should (= calls 2))
+        (widen)
+        (should (sp-in-math-p nil nil nil))
+        (should (= calls 3)))
+      ;; Configuration changes (e.g. `texmathp-search-n-paragraphs') invalidate cache
+      (setq calls 0)
+      (sp-test-with-temp-buffer "$a\n\nb|$"
+          (LaTeX-mode)
+        (let ((texmathp-search-n-paragraphs 1))
+          (should-not (sp-in-math-p nil nil nil))
+          (should (= calls 1)))
+        (let ((texmathp-search-n-paragraphs 2))
+          (should (sp-in-math-p nil nil nil))
+          (should (= calls 2))))
+      ;; Text-property-only changes invalidate cache via `buffer-modified-tick'
+      (setq calls 0)
+      (sp-test-with-temp-buffer "$a|b$"
+          (LaTeX-mode)
+        (should (sp-in-math-p nil nil nil))
+        (should (= calls 1))
+        (put-text-property 1 2 'syntax-table (string-to-syntax "|"))
+        (should (or (sp-in-math-p nil nil nil) t))
+        (should (= calls 2)))
+      ;; `case-fold-search' changes invalidate cache
+      (setq calls 0)
+      (sp-test-with-temp-buffer "\\BEGIN{equation} x|"
+          (LaTeX-mode)
+        (let ((case-fold-search t))
+          (should (sp-in-math-p nil nil nil))
+          (should (= calls 1)))
+        (let ((case-fold-search nil))
+          (should-not (sp-in-math-p nil nil nil))
+          (should (= calls 2)))))))
