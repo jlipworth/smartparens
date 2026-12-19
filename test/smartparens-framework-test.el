@@ -99,3 +99,33 @@ regexp that never matches anything."
       (should-not (sp--looking-at-p (sp--get-stringlike-regexp))))
     (sp-test-with-temp-elisp-buffer "(bar)| baz"
       (should-not (sp--looking-back-p (sp--get-stringlike-regexp))))))
+
+(ert-deftest sp-test-sp--all-pairs-to-insert-skips-predicates-on-mismatch ()
+  "Non-matching pairs should not invoke `:when'/`:unless' predicates."
+  (let* ((pred-calls 0)
+         (pred (lambda (&rest _) (cl-incf pred-calls) t))
+         (sp-pairs `((t . ((:open "(" :close ")" :actions (insert wrap) :when (,pred))
+                           (:open "``" :close "''" :trigger "\"" :actions (insert wrap) :when (,pred)))))))
+    (sp-test-with-temp-elisp-buffer "foo|"
+      (should-not (sp--all-pairs-to-insert))
+      (should (= pred-calls 0)))
+    (sp-test-with-temp-elisp-buffer "foo(|"
+      (let ((res (sp--all-pairs-to-insert)))
+        (should (eq (car res) :open))
+        (should (= (length (cdr res)) 1))
+        (should (= pred-calls 1))))
+    (setq pred-calls 0)
+    (sp-test-with-temp-elisp-buffer "foo\"|"
+      (let ((res (sp--all-pairs-to-insert)))
+        (should (eq (car res) :trigger))
+        (should (= (length (cdr res)) 1))
+        (should (= pred-calls 1))))
+    ;; Rejected trigger falls back to matching opener
+    (let* ((reject (lambda (&rest _) nil))
+           (allow (lambda (&rest _) t))
+           (sp-pairs `((t . ((:open "``" :close "''" :trigger "\"" :actions (insert) :when (,reject))
+                             (:open "\"" :close "\"" :actions (insert) :when (,allow)))))))
+      (sp-test-with-temp-elisp-buffer "foo\"|"
+        (let ((res (sp--all-pairs-to-insert)))
+          (should (eq (car res) :open))
+          (should (equal (plist-get (cadr res) :open) "\"")))))))

@@ -3959,15 +3959,16 @@ however we pass the value 'wrap.  This will be refactored away in
 the upcoming version."
   (setq looking-fn (or looking-fn 'sp--looking-back-p))
   (setq action (or action 'insert))
-  (let ((working-pairs
-         ;; TODO: abstract this into a new "sp--get-..." hierarchy
-         (--filter (sp--do-action-p (plist-get it :open) action) sp-local-pairs)))
-    (-if-let (trigs (--filter (and (plist-get it :trigger)
-                                   (funcall looking-fn (sp--strict-regexp-quote (plist-get it :trigger))))
-                              working-pairs))
-        (cons :trigger trigs)
-      (-when-let (pairs (--filter (funcall looking-fn (sp--strict-regexp-quote (plist-get it :open))) working-pairs))
-        (cons :open pairs)))))
+  (-if-let (trigs (--filter (let ((tr (plist-get it :trigger)))
+                              (and tr
+                                   (funcall looking-fn (sp--strict-regexp-quote tr))
+                                   (sp--do-action-p (plist-get it :open) action)))
+                            sp-local-pairs))
+      (cons :trigger trigs)
+    (-when-let (pairs (--filter (and (funcall looking-fn (sp--strict-regexp-quote (plist-get it :open)))
+                                     (sp--do-action-p (plist-get it :open) action))
+                                sp-local-pairs))
+      (cons :open pairs))))
 
 (defun sp--pair-to-insert-comparator (prop a b)
   (cond
