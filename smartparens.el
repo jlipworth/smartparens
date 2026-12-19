@@ -3573,39 +3573,82 @@ are allowed in the current context."
 matching symbols in symbols."
   (concat "\\(?:" (when start "\\<") string (when end "\\>") "\\)"))
 
-(defun sp--regexp-for-group (parens &rest strings)
-  "Generates an optimized regexp matching all string, but with
-extra boundary conditions depending on parens."
-  (let* ((start (car parens))
-         (end (cadr parens)))
-    (sp--wrap-regexp (regexp-opt strings) start end)))
+(defvar sp--strict-regexp-opt-cache (make-hash-table :test 'equal :size 64)
+  "Cache for `sp--strict-regexp-opt'.
+Keys are lists (ORDER G0 G1 G2 G3) partitioning input strings by
+their effective word-boundary flags under the current syntax table.")
 
-(defun sp--strict-regexp-opt (strings &optional ignored)
-  "Like regexp-opt, but with extra boundary conditions to ensure
+(defun sp--strict-regexp-opt (strings &optional _ignored)
+  "Like `regexp-opt', but with extra boundary conditions to ensure
 that the strings are not matched in-symbol."
-  (if strings
-      (with-syntax-table
-          ;; HACK: this is a terrible hack to make ' be treated as a
-          ;; punctuation.  Many text modes set it as word character which
-          ;; messes up the regexps
-          (let ((table (make-syntax-table (syntax-table))))
-            (modify-syntax-entry ?' "." table)
-            table)
-        (--> strings
-             (-group-by (lambda (string)
-                          (list (and (string-match-p "\\`\\<" string) t)
-                                (and (string-match-p "\\>\\'" string) t)))
-                        it)
-             (mapconcat (lambda (g) (apply 'sp--regexp-for-group g)) it "\\|")
-             (concat "\\(?:" it "\\)")))
-    "^\\<$"))
+  (if (null strings)
+      "^\\<$"
+    ;; Classify strings by whether their first/last character has word
+    ;; syntax, treating ?' as punctuation (many text modes give ?' word
+    ;; syntax, which breaks boundary checks) without copying the full
+    ;; syntax table on every call.  Fall back to `string-match-p' for
+    ;; strings carrying `syntax-table' text properties when
+    ;; `parse-sexp-lookup-properties' is non-nil.
+    (let (g0 g1 g2 g3 order prop-table)
+      (dolist (s strings)
+        (let ((len (length s))
+              sw ew)
+          (when (> len 0)
+            (if (and parse-sexp-lookup-properties
+                     (or (get-text-property 0 'syntax-table s)
+                         (get-text-property (1- len) 'syntax-table s)))
+                (progn
+                  (unless prop-table
+                    (setq prop-table (make-syntax-table (syntax-table)))
+                    (modify-syntax-entry ?' "." prop-table))
+                  (with-syntax-table prop-table
+                    (setq sw (and (string-match-p "\\`\\<" s) t)
+                          ew (and (string-match-p "\\>\\'" s) t))))
+              (let ((c0 (aref s 0))
+                    (c1 (aref s (1- len))))
+                (setq sw (and (not (eq c0 ?')) (eq (char-syntax c0) ?w))
+                      ew (and (not (eq c1 ?')) (eq (char-syntax c1) ?w))))))
+          (cond
+           ((and sw ew) (unless g3 (push 3 order)) (push s g3))
+           (sw          (unless g1 (push 1 order)) (push s g1))
+           (ew          (unless g2 (push 2 order)) (push s g2))
+           (t           (unless g0 (push 0 order)) (push s g0)))))
+      (setq order (nreverse order))
+      (let* ((key (list order g0 g1 g2 g3))
+             (cached (gethash key sp--strict-regexp-opt-cache)))
+        (or cached
+            (let ((res
+                   (concat
+                    "\\(?:"
+                    (mapconcat
+                     (lambda (idx)
+                       (pcase idx
+                         (0 (sp--wrap-regexp (regexp-opt g0) nil nil))
+                         (1 (sp--wrap-regexp (regexp-opt g1) t nil))
+                         (2 (sp--wrap-regexp (regexp-opt g2) nil t))
+                         (3 (sp--wrap-regexp (regexp-opt g3) t t))))
+                     order
+                     "\\|")
+                    "\\)")))
+              (when (>= (hash-table-count sp--strict-regexp-opt-cache) 256)
+                (clrhash sp--strict-regexp-opt-cache))
+              (puthash key res sp--strict-regexp-opt-cache)))))))
 
 (defun sp--strict-regexp-quote (string)
-  "Like regexp-quote, but make sure that the string is not
+  "Like `regexp-quote', but make sure that the string is not
 matched in-symbol."
-  (sp--wrap-regexp (regexp-quote string)
-                   (string-match-p "\\`\\<" string)
-                   (string-match-p "\\>\\'" string)))
+  (let* ((len (length string))
+         (use-props (and (> len 0)
+                         parse-sexp-lookup-properties
+                         (or (get-text-property 0 'syntax-table string)
+                             (get-text-property (1- len) 'syntax-table string)))))
+    (sp--wrap-regexp (regexp-quote string)
+                     (if use-props
+                         (string-match-p "\\`\\<" string)
+                       (and (> len 0) (eq (char-syntax (aref string 0)) ?w)))
+                     (if use-props
+                         (string-match-p "\\>\\'" string)
+                       (and (> len 0) (eq (char-syntax (aref string (1- len))) ?w))))))
 
 (cl-defun sp--get-opening-regexp (&optional (pair-list (sp--get-pair-list)))
   "Return regexp matching any opening pair."

@@ -129,3 +129,47 @@ regexp that never matches anything."
         (let ((res (sp--all-pairs-to-insert)))
           (should (eq (car res) :open))
           (should (equal (plist-get (cadr res) :open) "\"")))))))
+
+(ert-deftest sp-test-sp--strict-regexp-opt-cache-and-syntax ()
+  "`sp--strict-regexp-opt' caches results, treats ' as punctuation,
+preserves group order, and reflects live syntax-table changes."
+  (let ((sp--strict-regexp-opt-cache (make-hash-table :test 'equal))
+        (regexp-opt-calls 0))
+    (cl-letf* ((orig-ro (symbol-function 'regexp-opt))
+               ((symbol-function 'regexp-opt)
+                (lambda (&rest args)
+                  (cl-incf regexp-opt-calls)
+                  (apply orig-ro args))))
+      (with-temp-buffer
+        (let ((tbl (make-syntax-table)))
+          ;; Give ?' word syntax to verify the punctuation override
+          (modify-syntax-entry ?' "w" tbl)
+          (set-syntax-table tbl)
+          (let* ((inputs '("foo" "'" "\\left(" "\\lfloor"))
+                 (r1 (sp--strict-regexp-opt inputs))
+                 (calls-after-first regexp-opt-calls)
+                 (r2 (sp--strict-regexp-opt inputs)))
+            ;; Cache hit returns identical string without calling regexp-opt again
+            (should (equal r1 r2))
+            (should (> calls-after-first 0))
+            (should (= regexp-opt-calls calls-after-first))
+            ;; ?' must not get \< \> word boundaries
+            (should (string-match-p r1 "a'b"))
+            ;; word pair "foo" must not match inside "foobar"
+            (should-not (string-match-p (concat "\\`" r1) "foobar"))
+            (should (string-match-p (concat "\\`" r1) "foo "))
+            ;; Live syntax-table change produces updated regexp
+            (modify-syntax-entry ?\( "w" tbl)
+            (let ((r3 (sp--strict-regexp-opt '("("))))
+              (should (string-match-p "\\\\<" r3)))
+            (modify-syntax-entry ?\( "(" tbl)
+            (let ((r4 (sp--strict-regexp-opt '("("))))
+              (should-not (string-match-p "\\\\<" r4)))
+            ;; Strings with `syntax-table' text properties honor them when
+            ;; `parse-sexp-lookup-properties' is non-nil
+            (let ((parse-sexp-lookup-properties t)
+                  (prop-a (propertize "a" 'syntax-table (string-to-syntax "."))))
+              (should-not (string-match-p "\\\\<" (sp--strict-regexp-opt (list prop-a))))
+              (should (string-match-p "\\\\<" (sp--strict-regexp-opt '("a"))))
+              (should-not (string-match-p "\\\\<" (sp--strict-regexp-quote prop-a)))
+              (should (string-match-p "\\\\<" (sp--strict-regexp-quote "a"))))))))))
