@@ -169,3 +169,33 @@ thesmeves and would not break unrelated pair)"
         (let ((case-fold-search nil))
           (should-not (sp-in-math-p nil nil nil))
           (should (= calls 2)))))))
+
+(ert-deftest sp-test-LaTeX-special-self-insert-runs-handler-once ()
+  "Commands in `sp--special-self-insert-commands' should not run
+`sp--post-self-insert-hook-handler' twice when delegating to `self-insert-command'."
+  (let ((calls 0)
+        (adv (lambda (&rest _) (cl-incf calls))))
+    (advice-add 'sp--post-self-insert-hook-handler :before adv)
+    (unwind-protect
+        (progn
+          ;; TeX-insert-dollar in prose
+          (setq calls 0)
+          (sp-test-with-temp-buffer "foo | bar"
+              (LaTeX-mode)
+            (execute-kbd-macro "$")
+            (sp-buffer-equals "foo $|$ bar")
+            (should (= calls 1)))
+          ;; TeX-insert-quote in prose (uses `insert' in AUCTeX 14)
+          (setq calls 0)
+          (sp-test-with-temp-buffer "foo | bar"
+              (LaTeX-mode)
+            (execute-kbd-macro "\"")
+            (sp-buffer-equals "foo ``|'' bar")
+            (should (= calls 1)))
+          ;; TeX-insert-quote in math (delegates to `self-insert-command' in AUCTeX 14)
+          (setq calls 0)
+          (sp-test-with-temp-buffer "$a | b$"
+              (LaTeX-mode)
+            (execute-kbd-macro "\"")
+            (should (= calls 1))))
+      (advice-remove 'sp--post-self-insert-hook-handler adv))))

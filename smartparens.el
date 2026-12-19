@@ -3360,14 +3360,22 @@ this value during execution of the handler."
             (--each hook (sp--run-function-or-insertion it id action context)))
         (run-hook-with-args 'tag-hook id action context)))))
 
+(defvar-local sp--post-self-insert-hook-ran nil
+  "Non-nil if `sp--post-self-insert-hook-handler' already ran during this command.
+Prevents `sp--post-command-hook-handler' from running the handler a
+second time when a command in `sp--special-self-insert-commands'
+delegates to `self-insert-command'.")
+
 ;; TODO: add a test for a symbol property that would tell this handler
 ;; not to re=set `sp-last-operation'. Useful for example in "macro
 ;; functions" like `my-wrap-with-paren'.
 (defun sp--post-command-hook-handler ()
   "Handle the situation after some command has executed."
   (sp--with-case-sensitive
-    (when (sp--special-self-insert-command-p)
+    (when (and (sp--special-self-insert-command-p)
+               (not sp--post-self-insert-hook-ran))
       (sp--post-self-insert-hook-handler))
+    (setq sp--post-self-insert-hook-ran nil)
     (ignore-errors
       (when smartparens-mode
         ;; handle the wrap overlays
@@ -3468,6 +3476,7 @@ last form; otherwise do nothing."
   "Handler for `post-self-insert-hook'."
   (with-demoted-errors "sp--post-self-insert-hook-handler: %S"
     (when smartparens-mode
+      (setq sp--post-self-insert-hook-ran t)
       (sp--with-case-sensitive
         (catch 'done
           (let ((action nil))
@@ -3511,6 +3520,7 @@ last form; otherwise do nothing."
 (defun sp--save-pre-command-state ()
   "Save some of the buffer state before `pre-command-hook'."
   (when smartparens-mode
+    (setq sp--post-self-insert-hook-ran nil)
     (setq sp-point-inside-string (sp-point-in-string))
     (setq sp-pre-command-point (point))
     (setq sp-buffer-modified-p (buffer-modified-p))))
